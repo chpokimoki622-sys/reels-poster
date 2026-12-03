@@ -1,11 +1,16 @@
 {
- "posted": [],
+ "posted": [
+  {
+   "id": "29a351779dfc72266a9e",
+   "ts": "2026-12-03T20:40:58"
+  }
+ ],
  "failed": {
   "29a351779dfc72266a9e": 1
  },
  "skipped": {},
  "notified": {},
- "last_post": null,
- "last_caption": "Без слов 😳",
+ "last_post": "2026-12-03T20:40:58",
+ "last_caption": "Это надо видеть 👀",
  "fpcache": {}
 }
