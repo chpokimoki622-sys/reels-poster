@@ -61,6 +61,7 @@ DEFAULTS = {
     "low_left": 5,
     "captions": [""],
     "hashtags": "",
+    "caption_prefix": "",        # первая строка каждой подписи (например «Twitch: ...»), потом всё остальное
     "cover_url": "",
     "instagram_user_id": "",
     "instagram_token": "",
@@ -415,7 +416,8 @@ def pick_caption(cfg, st):
         caps = [c for c in caps if c != st.get("last_caption")] or caps
     c = random.choice(caps)
     st["last_caption"] = c
-    return (c + ("\n\n" + cfg["hashtags"] if cfg["hashtags"] else "")).strip()
+    parts = [cfg.get("caption_prefix") or "", c, cfg["hashtags"] or ""]
+    return "\n\n".join(x.strip() for x in parts if x and x.strip())
 
 
 def archive(cfg, v, sub):
