@@ -547,6 +547,8 @@ def main():
         if "--due" in args:  # для GitHub: стоит ли вообще запускать остальные шаги (ffmpeg, скачивание)
             ok, why = pace(now_local(cfg), load_state(), cfg)
             ok = ok or os.environ.get("MODE", "auto") not in ("", "auto")
+            if not cfg["instagram_token"] or not cfg["instagram_user_id"]:
+                ok, why = False, "секрет BOT_CONFIG ещё не заполнен — бот ждёт настройки"
             print("due=" + str(ok).lower(), "|", why or "пора")
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a") as f:
