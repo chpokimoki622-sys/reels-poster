@@ -385,11 +385,11 @@ def upload_once(cfg, path, caption):
     _http(urllib.request.Request(uri, data=data, headers={"Authorization": f"OAuth {tok}", "offset": "0",
                                                           "file_size": str(len(data))}), tok, timeout=900)
     st = None
-    for _ in range(75):  # до ~10 минут
+    for _ in range(40):  # до ~10 минут, раз в 15 с
         st = api(cfg, cid, fields="status_code").get("status_code")
         if st in ("FINISHED", "ERROR", "EXPIRED"):
             break
-        time.sleep(8)
+        time.sleep(15)
     if st != "FINISHED":
         raise RuntimeError(f"Instagram не принял видео (статус {st})")
     return cid
@@ -446,12 +446,13 @@ def container_from_url(cfg, url, caption):
         params["cover_url"] = cfg["cover_url"]
     cid = api(cfg, f"{cfg['instagram_user_id']}/media", post=True, **params)["id"]
     st = d = None
-    for _ in range(90):  # до ~12 минут
+    time.sleep(30)  # Instagram сначала скачивает файл — раньше спрашивать незачем
+    for _ in range(40):  # до ~14 минут, раз в 20 с: приложение Meta общее с мем-ботами, лишние запросы ни к чему
         d = api(cfg, cid, fields="status_code,status")
         st = d.get("status_code")
         if st in ("FINISHED", "ERROR", "EXPIRED"):
             break
-        time.sleep(8)
+        time.sleep(20)
     if st != "FINISHED":
         raise RuntimeError(f"Instagram не принял видео по ссылке (статус {st}: {(d or {}).get('status', '')})")
     return cid
