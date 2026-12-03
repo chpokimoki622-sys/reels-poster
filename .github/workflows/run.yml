@@ -1,0 +1,55 @@
+name: run
+on:
+  schedule:
+    - cron: "*/20 * * * *"          # каждые 20 минут бот проверяет, пора ли выкладывать ролик (GitHub иногда запаздывает, это не страшно)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto — как обычно, now — выложить одно видео сейчас, dry — пробный прогон, check — проверка ключа и папки, status — отчёт"
+        type: choice
+        options: [auto, now, dry, check, status]
+        default: auto
+concurrency:
+  group: poster
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BOT_CONFIG: ${{ secrets.BOT_CONFIG }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Пора ли выкладывать?
+        id: due
+        run: python mellbot.py --due
+      - name: ffmpeg
+        if: steps.due.outputs.due == 'true'
+        run: command -v ffprobe >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
+      - name: Бот
+        if: steps.due.outputs.due == 'true'
+        run: |
+          case "${MODE:-auto}" in
+            now) python mellbot.py --now ;;
+            dry) python mellbot.py --dry-run ;;
+            check) python mellbot.py --check ;;
+            status) python mellbot.py --status ;;
+            *) python mellbot.py ;;
+          esac
+      - name: Сохранить учёт выложенного
+        if: always() && steps.due.outputs.due == 'true'
+        run: |
+          [ -f state.json ] || exit 0
+          git config user.name "bot" && git config user.email "bot@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet && exit 0
+          git commit -qm "state"
+          git pull -q --rebase && git push -q
