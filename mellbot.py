@@ -49,6 +49,9 @@ DEFAULTS = {
     "name": "MELLSTROY",
     "videos_source": "yandex",   # yandex — публичная папка Яндекс.Диска (videos_url), folder — папка на компьютере (videos_dir)
     "videos_url": "",
+    "videos_disk_path": "disk:/Mellstroy",   # та же папка по пути на Диске — чтобы удалять выложенные видео
+    "delete_posted": True,       # после публикации удалять видео с Яндекс.Диска навсегда (нужен ключ yandex_token)
+    "yandex_token": "",
     "videos_dir": "",
     "tz_offset_hours": None,     # часовой пояс окна публикаций (Ташкент = 5); None — время компьютера
     "posts_per_day": 10,
@@ -74,13 +77,15 @@ DEFAULTS = {
 def load_cfg():
     cfg = dict(DEFAULTS)
     cfg.update(yaml.safe_load(open(BASE / "config.yaml", encoding="utf-8")) or {})
+    if os.environ.get("YANDEX_TOKEN", "").strip():  # отдельный GitHub-секрет с ключом Яндекс.Диска
+        cfg["yandex_token"] = re.sub(r"\s+", "", os.environ["YANDEX_TOKEN"])
     secret = os.environ.get("BOT_CONFIG", "").strip()  # секретные значения из GitHub-секрета
     if secret:
         cfg.update({k: v for k, v in parse_secret(secret).items() if v not in (None, "")})
     return cfg
 
 
-SECRET_KEYS = ("videos_url", "instagram_user_id", "instagram_token", "telegram_token", "telegram_chat")
+SECRET_KEYS = ("videos_url", "instagram_user_id", "instagram_token", "telegram_token", "telegram_chat", "yandex_token")
 
 
 def parse_secret(text):
@@ -461,6 +466,29 @@ def pick_caption(cfg, st):
     return "\n\n".join(x.strip() for x in parts if x and x.strip())
 
 
+def delete_from_disk(cfg, v):
+    """Удаляет выложенное видео с Яндекс.Диска навсегда (мимо Корзины). Ошибку только сообщает — повтора видео
+    всё равно не будет: оно уже записано в state.json."""
+    if "ypath" not in v or not cfg.get("delete_posted"):
+        return
+    tok = cfg.get("yandex_token")
+    if not tok:
+        return
+    path = cfg["videos_disk_path"].rstrip("/") + "/" + v["ypath"].lstrip("/")
+    q = urllib.parse.urlencode({"path": path, "permanently": "true"})
+    req = urllib.request.Request(f"https://cloud-api.yandex.net/v1/disk/resources?{q}", method="DELETE",
+                                 headers={"Authorization": f"OAuth {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            log.info("Видео удалено с Яндекс.Диска (%s)", r.status)
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore").replace(tok, "***")[:200]
+        log.warning("Не удалось удалить видео с Диска: %s %s", e.code, body)
+        notify(cfg, f"не смог удалить с Диска {v['name']}: {e.code} {body}")
+    except OSError as e:
+        log.warning("Не удалось удалить видео с Диска: %s", e)
+
+
 def archive(cfg, v, sub):
     """Локальная папка: переносит файл в подпапку posted/skipped. Для Яндекс.Диска ничего не нужно: учёт ведётся в state.json."""
     if "path" not in v or not cfg["move_posted"]:
@@ -539,6 +567,7 @@ def run(cfg, force=False, dry=False):
             st["last_post"] = ts
             save_state(st)
             archive(cfg, v, "posted")
+            delete_from_disk(cfg, v)
             left = len(videos) - 1
             log.info("Готово (в папке осталось %d)", left)
             if left <= cfg["low_left"] and st["notified"].get("low") != today:
@@ -580,6 +609,19 @@ def check(cfg):
     if cfg["videos_source"] == "yandex":
         n = len(list_videos(cfg, load_state()))
         print(f"Папка Яндекс.Диска читается, новых видео: {n}")
+        if cfg.get("delete_posted"):
+            tok = cfg.get("yandex_token")
+            if not tok:
+                print("Удаление выложенных видео: ключа Яндекса нет (секрет YANDEX_TOKEN) — видео будут оставаться в папке")
+            else:
+                q = urllib.parse.urlencode({"path": cfg["videos_disk_path"], "limit": 0})
+                try:
+                    req = urllib.request.Request(f"https://cloud-api.yandex.net/v1/disk/resources?{q}",
+                                                 headers={"Authorization": f"OAuth {tok}"})
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        print("Удаление выложенных видео: ключ Яндекса работает, папка", json.load(r).get("path"))
+                except urllib.error.HTTPError as e:
+                    print("Удаление выложенных видео: ключ Яндекса НЕ работает,", e.code)
 
 
 def main():

@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 25
     env:
       BOT_CONFIG: ${{ secrets.BOT_CONFIG }}
+      YANDEX_TOKEN: ${{ secrets.YANDEX_TOKEN }}
       MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v4
