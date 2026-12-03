@@ -74,10 +74,32 @@ DEFAULTS = {
 def load_cfg():
     cfg = dict(DEFAULTS)
     cfg.update(yaml.safe_load(open(BASE / "config.yaml", encoding="utf-8")) or {})
-    secret = os.environ.get("BOT_CONFIG", "").strip()  # секретные значения из GitHub-секрета (YAML)
+    secret = os.environ.get("BOT_CONFIG", "").strip()  # секретные значения из GitHub-секрета
     if secret:
-        cfg.update({k: v for k, v in (yaml.safe_load(secret) or {}).items() if v not in (None, "")})
+        cfg.update({k: v for k, v in parse_secret(secret).items() if v not in (None, "")})
     return cfg
+
+
+SECRET_KEYS = ("videos_url", "instagram_user_id", "instagram_token", "telegram_token", "telegram_chat")
+
+
+def parse_secret(text):
+    """Секрет вставляют руками, и длинный ключ может перенестись на новую строку или разбиться пробелами.
+    Поэтому известные поля читаются построчно: значение — всё до следующего поля, без пробелов и кавычек."""
+    out = {}
+    try:
+        d = yaml.safe_load(text)
+        if isinstance(d, dict):
+            out.update(d)
+    except yaml.YAMLError:
+        pass
+    marks = list(re.finditer(r"^[ \t]*(" + "|".join(SECRET_KEYS) + r")[ \t]*:", text, re.M))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        val = re.sub(r"\s+", "", text[m.end():end]).strip("\"'")
+        if val:
+            out[m.group(1)] = val
+    return out
 
 
 def now_local(cfg):
