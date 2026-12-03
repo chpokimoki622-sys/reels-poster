@@ -327,6 +327,25 @@ def api(cfg, path, post=False, **params):
     return _http(req, tok)
 
 
+def resolve_token(cfg):
+    """В секрете может лежать долгосрочный ключ пользователя (из «Продлить маркер доступа»).
+    Тогда берём из него вечный ключ страницы, к которой привязан наш Instagram. Ключ страницы оставляем как есть."""
+    tok = cfg.get("instagram_token")
+    if not tok or not cfg.get("instagram_user_id"):
+        return
+    q = urllib.parse.urlencode({"fields": "access_token,instagram_business_account", "limit": 100, "access_token": tok})
+    try:
+        d = _http(urllib.request.Request(f"{GRAPH}/me/accounts?{q}"), tok)
+    except (RuntimeError, OSError):
+        return  # это уже ключ страницы
+    for p in d.get("data", []):
+        if str((p.get("instagram_business_account") or {}).get("id")) == str(cfg["instagram_user_id"]) and p.get("access_token"):
+            if os.environ.get("GITHUB_ACTIONS"):
+                print(f"::add-mask::{p['access_token']}")  # чтобы ключ не попал в открытые логи
+            cfg["instagram_token"] = p["access_token"]
+            return
+
+
 def upload_once(cfg, path, caption):
     data = Path(path).read_bytes()
     params = {"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": "true"}
@@ -558,6 +577,7 @@ def main():
             return
         if "--status" in args:
             return status(cfg)
+        resolve_token(cfg)
         if "--check" in args:
             return check(cfg)
         if not ci:
