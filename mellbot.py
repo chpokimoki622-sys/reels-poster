@@ -395,26 +395,102 @@ def upload_once(cfg, path, caption):
     return cid
 
 
-def publish(cfg, src, info, caption):
-    """Загружает и публикует. Возвращает (media_id, ссылка). Вторая попытка идёт с облегчённой копией."""
+def _ya(cfg, method, url, data=None, timeout=120):
+    """Запрос к API Яндекс.Диска с нашим ключом. Возвращает JSON или {}."""
+    tok = cfg["yandex_token"]
+    req = urllib.request.Request(url, data=data, method=method, headers={"Authorization": f"OAuth {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read()
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Яндекс.Диск {e.code}: {e.read().decode('utf-8', 'ignore').replace(tok, '***')[:200]}") from None
+
+
+YA_DISK = "https://cloud-api.yandex.net/v1/disk/resources"
+TMP_DIR = "disk:/reels_poster_tmp"
+
+
+def yandex_link(cfg, v, path):
+    """Прямая ссылка на видео, которую Instagram скачает сам. Исходник берём прямо из папки; подготовленную копию
+    сначала кладём во временную папку на Диске. Возвращает (ссылка, временный_путь_или_None)."""
+    if path is None:
+        disk_path = cfg["videos_disk_path"].rstrip("/") + "/" + v["ypath"].lstrip("/")
+        tmp = None
+    else:
+        try:
+            _ya(cfg, "PUT", f"{YA_DISK}?" + urllib.parse.urlencode({"path": TMP_DIR}))
+        except RuntimeError as e:
+            if "409" not in str(e):  # 409 — папка уже есть
+                raise
+        disk_path = tmp = f"{TMP_DIR}/{v['id']}.mp4"
+        up = _ya(cfg, "GET", f"{YA_DISK}/upload?" + urllib.parse.urlencode({"path": disk_path, "overwrite": "true"}))
+        with open(path, "rb") as f:
+            urllib.request.urlopen(urllib.request.Request(up["href"], data=f.read(), method="PUT"), timeout=600).read()
+    href = _ya(cfg, "GET", f"{YA_DISK}/download?" + urllib.parse.urlencode({"path": disk_path}))["href"]
+    return href, tmp
+
+
+def drop_tmp(cfg, tmp):
+    if tmp:
+        try:
+            _ya(cfg, "DELETE", f"{YA_DISK}?" + urllib.parse.urlencode({"path": tmp, "permanently": "true"}))
+        except RuntimeError as e:
+            log.warning("Не удалил временный файл: %s", e)
+
+
+def container_from_url(cfg, url, caption):
+    """Instagram сам скачивает видео по ссылке — так проходят и длинные ролики, на которых прямая загрузка падает."""
+    params = {"media_type": "REELS", "video_url": url, "caption": caption, "share_to_feed": "true"}
+    if cfg.get("cover_url"):
+        params["cover_url"] = cfg["cover_url"]
+    cid = api(cfg, f"{cfg['instagram_user_id']}/media", post=True, **params)["id"]
+    st = d = None
+    for _ in range(90):  # до ~12 минут
+        d = api(cfg, cid, fields="status_code,status")
+        st = d.get("status_code")
+        if st in ("FINISHED", "ERROR", "EXPIRED"):
+            break
+        time.sleep(8)
+    if st != "FINISHED":
+        raise RuntimeError(f"Instagram не принял видео по ссылке (статус {st}: {(d or {}).get('status', '')})")
+    return cid
+
+
+def _publish_container(cfg, cid):
+    mid = api(cfg, f"{cfg['instagram_user_id']}/media_publish", post=True, creation_id=cid)["id"]
+    try:
+        link = api(cfg, mid, fields="permalink").get("permalink", "")
+    except Exception:
+        link = ""
+    return mid, link
+
+
+def publish(cfg, src, info, caption, v=None):
+    """Загружает и публикует. Возвращает (media_id, ссылка).
+    Сначала — по ссылке с Яндекс.Диска (Instagram скачивает сам), потом прямой загрузкой с облегчённой копией."""
     path, tmp = src, []
     if needs_transcode(info):
         path = transcode(cfg, src, info)
         tmp.append(path)
     last = None
     try:
+        if v is not None and "ypath" in v and cfg.get("yandex_token"):
+            hosted = None
+            try:
+                url, hosted = yandex_link(cfg, v, None if path == src else path)
+                return _publish_container(cfg, container_from_url(cfg, url, caption))
+            except RuntimeError as e:
+                last = e
+                log.warning("По ссылке не вышло: %s", str(e)[:200])
+            finally:
+                drop_tmp(cfg, hosted)
         for n in (1, 2, 3):
             if n == 2:
                 path = transcode(cfg, src, info, light=True)
                 tmp.append(path)
             try:
-                cid = upload_once(cfg, path, caption)
-                mid = api(cfg, f"{cfg['instagram_user_id']}/media_publish", post=True, creation_id=cid)["id"]
-                try:
-                    link = api(cfg, mid, fields="permalink").get("permalink", "")
-                except Exception:
-                    link = ""
-                return mid, link
+                return _publish_container(cfg, upload_once(cfg, path, caption))
             except RuntimeError as e:
                 last = e
                 log.warning("Попытка %d не удалась: %s", n, str(e)[:200])
@@ -555,7 +631,7 @@ def run(cfg, force=False, dry=False):
                 return
             log.info("Публикую видео %s (%.0f с)", tag, info["dur"])
             try:
-                mid, link = publish(cfg, src, info, caption)
+                mid, link = publish(cfg, src, info, caption, v)
             except Exception as e:
                 st["failed"][v["id"]] = st["failed"].get(v["id"], 0) + 1
                 save_state(st)
