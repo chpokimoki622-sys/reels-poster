@@ -47,6 +47,7 @@ log = logging.getLogger("mellbot")
 
 DEFAULTS = {
     "name": "MELLSTROY",
+    "paused": False,
     "videos_source": "yandex",   # yandex — публичная папка Яндекс.Диска (videos_url), folder — папка на компьютере (videos_dir)
     "videos_url": "",
     "videos_disk_path": "disk:/Mellstroy",   # та же папка по пути на Диске — чтобы удалять выложенные видео
@@ -711,6 +712,8 @@ def main():
             ok = ok or os.environ.get("MODE", "auto") not in ("", "auto")
             if not cfg["instagram_token"] or not cfg["instagram_user_id"]:
                 ok, why = False, "секрет BOT_CONFIG ещё не заполнен — бот ждёт настройки"
+            if cfg.get("paused"):
+                ok, why = False, "бот на паузе (paused: true в config.yaml)"
             print("due=" + str(ok).lower(), "|", why or "пора")
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a") as f:
