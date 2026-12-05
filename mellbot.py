@@ -807,7 +807,7 @@ def main():
             ok = ok or os.environ.get("MODE", "auto") not in ("", "auto")
             if not cfg["instagram_token"] or not cfg["instagram_user_id"]:
                 ok, why = False, "секрет BOT_CONFIG ещё не заполнен — бот ждёт настройки"
-            if cfg.get("paused"):
+            if cfg.get("paused") and os.environ.get("MODE", "auto") in ("", "auto"):
                 ok, why = False, "бот на паузе (paused: true в config.yaml)"
             print("due=" + str(ok).lower(), "|", why or "пора")
             if os.environ.get("GITHUB_OUTPUT"):
