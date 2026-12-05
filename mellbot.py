@@ -48,6 +48,8 @@ log = logging.getLogger("mellbot")
 DEFAULTS = {
     "name": "MELLSTROY",
     "paused": False,
+    "layout": "split",           # split — клип сверху, паркур Minecraft снизу; full — только клип
+    "parkour_disk_dir": "disk:/reels_poster_parkour",
     "videos_source": "yandex",   # yandex — публичная папка Яндекс.Диска (videos_url), folder — папка на компьютере (videos_dir)
     "videos_url": "",
     "videos_disk_path": "disk:/Mellstroy",   # та же папка по пути на Диске — чтобы удалять выложенные видео
@@ -308,13 +310,78 @@ def is_vertical(i):
     return 0.54 <= i["w"] / i["h"] <= 0.58
 
 
-def needs_transcode(i):
+def needs_transcode(i, cfg=None):
+    if cfg is not None and cfg.get("layout") == "split":
+        return True
     return (i["v"] != "h264" or (i["a"] and i["a"] != "aac") or not is_vertical(i) or i["rot"]
             or i["size"] > 90e6 or i["w"] < 720)
 
 
+PARKOUR = BASE / "parkour"
+
+
+def parkour_files(cfg):
+    """Ролики с паркуром (нижняя половина кадра) — с Яндекс.Диска; в GitHub они хранятся в кэше между запусками."""
+    PARKOUR.mkdir(exist_ok=True)
+    have = {p.name: p for p in PARKOUR.glob("*.mp4") if p.stat().st_size > 100000}
+    if cfg.get("yandex_token"):
+        try:
+            d = _ya(cfg, "GET", f"{YA_DISK}?" + urllib.parse.urlencode({"path": cfg["parkour_disk_dir"], "limit": 50}))
+            for it in d.get("_embedded", {}).get("items", []):
+                name = it.get("name", "")
+                if it.get("type") != "file" or not name.endswith(".mp4"):
+                    continue
+                if name in have and have[name].stat().st_size == it.get("size"):
+                    continue
+                href = _ya(cfg, "GET", f"{YA_DISK}/download?" + urllib.parse.urlencode({"path": it["path"]}))["href"]
+                with urllib.request.urlopen(href, timeout=600) as r, open(PARKOUR / name, "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+                have[name] = PARKOUR / name
+                log.info("Скачал паркур %s (%.0f МБ)", name, have[name].stat().st_size / 1e6)
+        except (RuntimeError, OSError) as e:
+            log.warning("Не получил паркур с Диска: %s", e)
+    return sorted(have.values())
+
+
+def _duration(cfg, path):
+    r = subprocess.run([tool(cfg, "ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of",
+                        "default=nw=1:nk=1", str(path)], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def compose_split(cfg, src, info, light=False):
+    """1080x1920: сверху клип (обрезан по центру), снизу паркур из Minecraft с случайного места, звук — от клипа."""
+    parts = parkour_files(cfg)
+    if not parts:
+        raise RuntimeError("Нет роликов с паркуром (папка reels_poster_parkour на Яндекс.Диске пуста)")
+    bg = random.choice(parts)
+    span = _duration(cfg, bg)
+    off = random.uniform(0, max(0.0, span - info["dur"] - 1)) if span > info["dur"] + 1 else 0.0
+    WORK.mkdir(exist_ok=True)
+    out = WORK / (src.stem[:40] + "_split.mp4")
+    half = "scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960,setsar=1,fps=30"
+    fc = f"[0:v]{half}[top];[1:v]{half}[bot];[top][bot]vstack=inputs=2[v]"
+    kbps = 3500 if light else 6000
+    cmd = [tool(cfg, "ffmpeg"), "-v", "error", "-y", "-i", str(src), "-ss", f"{off:.2f}", "-stream_loop", "-1",
+           "-i", str(bg), "-filter_complex", fc, "-map", "[v]", "-map", "0:a?", "-t", f"{info['dur']:.2f}",
+           "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "4.0", "-pix_fmt", "yuv420p",
+           "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k", "-c:a", "aac", "-b:a", "128k",
+           "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode or not out.exists():
+        raise RuntimeError(f"ffmpeg не смог склеить клип с паркуром: {r.stderr.strip()[:300]}")
+    log.info("Склеил клип с паркуром (%s с %.0f с): %.1f МБ", bg.name, off, out.stat().st_size / 1e6)
+    return out
+
+
 def transcode(cfg, src, info, light=False):
-    """Вертикальный ролик 1080x1920 (H.264 + AAC). Если исходник не вертикальный, кладёт его по центру на размытый фон."""
+    """Вертикальный ролик 1080x1920 (H.264 + AAC). Если исходник не вертикальный, кладёт его по центру на размытый фон.
+    В формате split — клип сверху и паркур снизу."""
+    if cfg.get("layout") == "split":
+        return compose_split(cfg, src, info, light)
     WORK.mkdir(exist_ok=True)
     out = WORK / (src.stem[:40] + "_ig.mp4")
     if is_vertical(info):
@@ -472,7 +539,7 @@ def publish(cfg, src, info, caption, v=None):
     """Загружает и публикует. Возвращает (media_id, ссылка).
     Сначала — по ссылке с Яндекс.Диска (Instagram скачивает сам), потом прямой загрузкой с облегчённой копией."""
     path, tmp = src, []
-    if needs_transcode(info):
+    if needs_transcode(info, cfg):
         path = transcode(cfg, src, info)
         tmp.append(path)
     last = None
@@ -628,7 +695,7 @@ def run(cfg, force=False, dry=False):
             caption = pick_caption(cfg, st)
             if dry:
                 print(f"Выложил бы: {v['name']} | {info['w']}x{info['h']} {info['v']}/{info['a']} {info['dur']:.0f} с "
-                      f"{info['size'] / 1e6:.1f} МБ | подготовка: {'нужна' if needs_transcode(info) else 'не нужна'}\n"
+                      f"{info['size'] / 1e6:.1f} МБ | подготовка: {'нужна' if needs_transcode(info, cfg) else 'не нужна'}\n"
                       f"Подпись: {caption!r} | Всего новых видео: {len(videos)}")
                 return
             log.info("Публикую видео %s (%.0f с)", tag, info["dur"])
@@ -702,6 +769,34 @@ def check(cfg):
                     print("Удаление выложенных видео: ключ Яндекса НЕ работает,", e.code)
 
 
+def preview(cfg):
+    """Пробный кадр и 8-секундный кусок нового формата из первого видео — на Яндекс.Диск (reels_poster_preview)."""
+    st = load_state()
+    v = list_videos(cfg, st)[0]
+    src, downloaded = fetch(cfg, v)
+    try:
+        info = dict(probe(cfg, src), dur=8.0)
+        out = transcode(cfg, src, info)
+        jpg = WORK / "preview.jpg"
+        subprocess.run([tool(cfg, "ffmpeg"), "-v", "error", "-y", "-ss", "3", "-i", str(out), "-frames:v", "1",
+                        "-q:v", "3", str(jpg)], check=True)
+        try:
+            _ya(cfg, "PUT", f"{YA_DISK}?" + urllib.parse.urlencode({"path": "disk:/reels_poster_preview"}))
+        except RuntimeError as e:
+            if "409" not in str(e):
+                raise
+        for f in (jpg, out):
+            name = "preview.jpg" if f == jpg else "preview.mp4"
+            up = _ya(cfg, "GET", f"{YA_DISK}/upload?" + urllib.parse.urlencode(
+                {"path": f"disk:/reels_poster_preview/{name}", "overwrite": "true"}))
+            urllib.request.urlopen(urllib.request.Request(up["href"], data=f.read_bytes(), method="PUT"),
+                                   timeout=600).read()
+        print("Превью загружено в disk:/reels_poster_preview (preview.jpg, preview.mp4)")
+    finally:
+        if downloaded:
+            Path(src).unlink(missing_ok=True)
+
+
 def main():
     args = set(sys.argv[1:])
     ci = bool(os.environ.get("GITHUB_ACTIONS"))
@@ -721,6 +816,8 @@ def main():
             return
         if "--status" in args:
             return status(cfg)
+        if "--preview" in args:
+            return preview(cfg)
         resolve_token(cfg)
         if "--check" in args:
             return check(cfg)

@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "auto — как обычно, now — выложить одно видео сейчас, dry — пробный прогон, check — проверка ключа и папки, status — отчёт"
+        description: "auto — как обычно, now — выложить одно видео сейчас, dry — пробный прогон, check — проверка ключа и папки, status — отчёт, preview — пробный кадр нового формата на Диск"
         type: choice
-        options: [auto, now, dry, check, status]
+        options: [auto, now, dry, check, status, preview]
         default: auto
 concurrency:
   group: poster
@@ -32,6 +32,13 @@ jobs:
       - name: Пора ли выкладывать?
         id: due
         run: python mellbot.py --due
+      - name: Паркур из кэша
+        if: steps.due.outputs.due == 'true'
+        uses: actions/cache/restore@v4
+        with:
+            path: parkour
+            key: parkour-none
+            restore-keys: parkour-
       - name: ffmpeg
         if: steps.due.outputs.due == 'true'
         run: command -v ffprobe >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
@@ -43,8 +50,16 @@ jobs:
             dry) python mellbot.py --dry-run ;;
             check) python mellbot.py --check ;;
             status) python mellbot.py --status ;;
+            preview) python mellbot.py --preview ;;
             *) python mellbot.py ;;
           esac
+      - name: Паркур в кэш
+        if: always() && steps.due.outputs.due == 'true' && hashFiles('parkour/*.mp4') != ''
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+            path: parkour
+            key: parkour-${{ hashFiles('parkour/*.mp4') }}
       - name: Сохранить учёт выложенного
         if: always() && steps.due.outputs.due == 'true'
         run: |
