@@ -1,0 +1,79 @@
+"""Один раз: находит на YouTube бесплатный геймплей «паркур в Minecraft» (с пометкой no copyright / free to use),
+готовит из него нижнюю половину кадра 1080x960 без звука и кладёт на Яндекс.Диск (disk:/reels_poster_parkour)."""
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+TOK = re.sub(r"\s+", "", os.environ.get("YANDEX_TOKEN", ""))
+DIR = "disk:/reels_poster_parkour"
+OUT = Path("parkour_out")
+OUT.mkdir(exist_ok=True)
+QUERIES = sys.argv[1:] or ["minecraft parkour gameplay no copyright free to use",
+                           "minecraft parkour no copyright gameplay for tiktok"]
+OK_WORDS = ("no copyright", "copyright free", "free to use", "royalty free", "без авторских")
+
+
+def ya(method, url, data=None):
+    req = urllib.request.Request(url, data=data, method=method, headers={"Authorization": f"OAuth {TOK}"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            b = r.read()
+            return json.loads(b) if b else {}
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            return {}
+        raise
+
+
+def run(cmd):
+    print("+", " ".join(cmd)[:200], flush=True)
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+found = []
+for q in QUERIES:
+    r = run(["yt-dlp", "--flat-playlist", "-J", f"ytsearch12:{q}"])
+    if r.returncode:
+        print("search failed:", r.stderr[-800:])
+        continue
+    for e in json.loads(r.stdout).get("entries", []):
+        title = (e.get("title") or "")
+        dur = e.get("duration") or 0
+        print(f"  {e.get('id')} | {dur:>5}s | {title[:90]}")
+        if 300 <= dur <= 3 * 3600 and any(w in title.lower() for w in OK_WORDS) and e["id"] not in [f[0] for f in found]:
+            found.append((e["id"], title, dur))
+print("candidates:", len(found))
+
+done = 0
+for vid, title, dur in found:
+    if done >= 3:
+        break
+    raw = OUT / f"{vid}.mp4"
+    r = run(["yt-dlp", "-f", "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b", "--download-sections", "*120-780",
+             "-o", str(raw), f"https://www.youtube.com/watch?v={vid}"])
+    if r.returncode or not raw.exists():
+        print("download failed:", vid, r.stderr[-600:])
+        continue
+    out = OUT / f"parkour_{done + 1}.mp4"
+    vf = "scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960,fps=30,setsar=1"
+    r = run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-an", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)])
+    if r.returncode:
+        print("ffmpeg failed:", r.stderr[-400:])
+        continue
+    print(f"ready {out.name}: {out.stat().st_size / 1e6:.0f} MB from {vid} «{title}»")
+    if TOK:
+        ya("PUT", "https://cloud-api.yandex.net/v1/disk/resources?" + urllib.parse.urlencode({"path": DIR}))
+        path = f"{DIR}/{out.name}"
+        up = ya("GET", "https://cloud-api.yandex.net/v1/disk/resources/upload?" +
+                urllib.parse.urlencode({"path": path, "overwrite": "true"}))
+        with open(out, "rb") as f:
+            urllib.request.urlopen(urllib.request.Request(up["href"], data=f.read(), method="PUT"), timeout=900).read()
+        print("uploaded to", path, "| source:", f"https://www.youtube.com/watch?v={vid}")
+    done += 1
+print("done:", done)

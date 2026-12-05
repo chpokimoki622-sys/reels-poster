@@ -1,0 +1,21 @@
+name: parkour
+on:
+  workflow_dispatch:
+    inputs:
+      query:
+        description: "что искать на YouTube (пусто — стандартный поиск)"
+        default: ""
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      YANDEX_TOKEN: ${{ secrets.YANDEX_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -U yt-dlp && (command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null))
+      - run: |
+          if [ -n "${{ inputs.query }}" ]; then python tools/fetch_parkour.py "${{ inputs.query }}"; else python tools/fetch_parkour.py; fi
